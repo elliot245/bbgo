@@ -3,6 +3,7 @@ package okex
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"time"
@@ -1258,20 +1259,100 @@ func (e *Exchange) UpdatePosition(ctx context.Context, position *types.Position)
 	return e.PlaceTakeProfitAndStopLossOrder(ctx, position)
 }
 
+// queryRawPositions fetches the account's live positions for one instrument
+// from the OKX REST API (GET /api/v5/account/positions). The REST row schema is
+// the same as the WS "positions" channel payload, so PositionUpdateEvent is
+// reused for decoding.
+func (e *Exchange) queryRawPositions(ctx context.Context, instrumentID string) ([]PositionUpdateEvent, error) {
+	req, err := e.client.NewAuthenticatedRequest(ctx, "GET", "/api/v5/account/positions", url.Values{
+		"instId": []string{instrumentID},
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	response, err := e.client.SendRequest(req)
+	if err != nil {
+		return nil, err
+	}
+
+	var positionResponse struct {
+		Code    string                `json:"code"`
+		Message string                `json:"msg"`
+		Data    []PositionUpdateEvent `json:"data"`
+	}
+	if err := response.DecodeJSON(&positionResponse); err != nil {
+		return nil, err
+	}
+
+	if positionResponse.Code != "0" {
+		return nil, fmt.Errorf("okex account/positions error code %s: %s", positionResponse.Code, positionResponse.Message)
+	}
+
+	return positionResponse.Data, nil
+}
+
+// selectLivePositionRow picks the first row for instrumentID that carries a
+// non-zero position. OKX keeps returning a zeroed row (pos=0) for a while after
+// a position is closed, and returns no rows when there was never one — both
+// mean flat and yield (nil, false).
+func selectLivePositionRow(rows []PositionUpdateEvent, instrumentID string) (*PositionUpdateEvent, bool) {
+	for i := range rows {
+		row := &rows[i]
+		if row.InstrumentID != instrumentID {
+			continue
+		}
+		if row.Pos.IsZero() {
+			continue
+		}
+		return row, true
+	}
+	return nil, false
+}
+
 func (e *Exchange) QueryPositionInfo(ctx context.Context, symbol string) (*types.PositionInfo, error) {
+	instrumentID := toLocalSymbol(symbol)
+
+	// #103 root cause: this function used to return a zero-valued position
+	// (Base=0) without ever querying the exchange — it only filled TP/SL from
+	// algo orders. Callers treat the returned Base as the authoritative net
+	// position, so a live position was read as flat and a close_position was
+	// silently skipped while reporting success. Query the real position first,
+	// and fail loudly (return an error, never silent zeros) when the query
+	// cannot be performed.
+	rows, err := e.queryRawPositions(ctx, instrumentID)
+	if err != nil {
+		log.WithError(err).Error("QueryPositionInfo_queryRawPositions_error")
+		return nil, errors.Wrap(err, "QueryPositionInfo_queryRawPositions_error")
+	}
+
 	position := &types.PositionInfo{
 		Symbol: symbol,
 	}
 
-	orders, err := e.QueryRawAlgoOpenOrders(context.Background(), symbol)
+	if row, ok := selectLivePositionRow(rows, instrumentID); ok {
+		if row.TradeID == "" {
+			// REST rows may omit the last trade id; the WS converter requires a
+			// parseable integer, so tolerate the empty case explicitly.
+			row.TradeID = "0"
+		}
+		converted, err := row.toGlobalPosition()
+		if err != nil {
+			log.WithError(err).Error("QueryPositionInfo_convert_position_error")
+			return nil, errors.Wrap(err, "QueryPositionInfo_convert_position_error")
+		}
+		position = &converted
+	}
+
+	orders, err := e.QueryRawAlgoOpenOrders(ctx, symbol)
 	if err != nil {
-		log.WithError(err).Error("handlePositionDetailsEvent_QueryRawAlgoOpenOrders_error")
+		log.WithError(err).Error("QueryPositionInfo_QueryRawAlgoOpenOrders_error")
 		return nil, errors.Wrap(err, "QueryPositionInfo_QueryRawAlgoOpenOrders_error")
 	}
 
-	ocoOrders, err := e.QueryRawOCOAlgoOpenOrders(context.Background(), symbol)
+	ocoOrders, err := e.QueryRawOCOAlgoOpenOrders(ctx, symbol)
 	if err != nil {
-		log.WithError(err).Error("handlePositionDetailsEvent_QueryRawOCOAlgoOpenOrders_error")
+		log.WithError(err).Error("QueryPositionInfo_QueryRawOCOAlgoOpenOrders_error")
 		return nil, errors.Wrap(err, "QueryPositionInfo_QueryRawOCOAlgoOpenOrders_error")
 	}
 
@@ -1282,8 +1363,8 @@ func (e *Exchange) QueryPositionInfo(ctx context.Context, symbol string) (*types
 
 		slTriggerPx, err := fixedpoint.NewFromString(algoOrder.SlTriggerPx)
 		if err != nil {
-			log.WithError(err).Error("handlePositionDetailsEvent_parse_SlTriggerPx_error")
-			return nil, errors.Wrap(err, "handlePositionDetailsEvent_parse_SlTriggerPx_error")
+			log.WithError(err).Error("QueryPositionInfo_parse_SlTriggerPx_error")
+			return nil, errors.Wrap(err, "QueryPositionInfo_parse_SlTriggerPx_error")
 		} else {
 			position.SlTriggerPxType = algoOrder.SlTriggerPxType
 			position.SlOrdPx = algoOrder.SlOrdPx
@@ -1292,8 +1373,8 @@ func (e *Exchange) QueryPositionInfo(ctx context.Context, symbol string) (*types
 
 		tpTriggerPx, err := fixedpoint.NewFromString(algoOrder.TpTriggerPx)
 		if err != nil {
-			log.WithError(err).Error("handlePositionDetailsEvent_parse_TpTriggerPx_error")
-			return nil, errors.Wrap(err, "handlePositionDetailsEvent_parse_TpTriggerPx_error")
+			log.WithError(err).Error("QueryPositionInfo_parse_TpTriggerPx_error")
+			return nil, errors.Wrap(err, "QueryPositionInfo_parse_TpTriggerPx_error")
 		} else {
 			position.TpTriggerPxType = algoOrder.TpTriggerPxType
 			position.TpOrdPx = algoOrder.TpOrdPx
