@@ -1201,7 +1201,7 @@ func (e *Exchange) UpdatePosition_Bakup(ctx context.Context, position *types.Pos
 	return nil
 }
 
-func (e *Exchange) PlaceTakeProfitAndStopLossOrder(ctx context.Context, position *types.Position) error {
+func (e *Exchange) newTakeProfitAndStopLossOrderRequest(position *types.Position) *okexapi.PlaceAlgoOrderRequest {
 	orderReq := e.client.NewPlaceOCOAlgoOrderRequest()
 
 	orderReq.InstID(toLocalSymbol(position.Symbol))
@@ -1214,10 +1214,12 @@ func (e *Exchange) PlaceTakeProfitAndStopLossOrder(ctx context.Context, position
 	}
 
 	orderReq.Ccy(position.Market.QuoteCurrency)
+	orderReq.ReduceOnly(true)
+	orderReq.CxlOnClosePos(true)
 
 	if position.IsLong() {
 		orderReq.Side("sell")
-		orderReq.Sz(position.Market.FormatQuantity(position.Quote.Abs()))
+		orderReq.Sz(position.Market.FormatQuantity(position.Base.Abs()))
 	} else if position.IsShort() {
 		orderReq.Side("buy")
 		orderReq.Sz(position.Market.FormatQuantity(position.Base.Abs()))
@@ -1234,6 +1236,12 @@ func (e *Exchange) PlaceTakeProfitAndStopLossOrder(ctx context.Context, position
 		orderReq.SlTriggerPx(position.Market.FormatPrice(*position.SlTriggerPx))
 		orderReq.SlOrdPx("-1")
 	}
+
+	return orderReq
+}
+
+func (e *Exchange) PlaceTakeProfitAndStopLossOrder(ctx context.Context, position *types.Position) error {
+	orderReq := e.newTakeProfitAndStopLossOrderRequest(position)
 
 	params, _ := orderReq.GetParameters()
 	log.WithField("params", params).
