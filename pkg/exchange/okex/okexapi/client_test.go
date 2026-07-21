@@ -36,6 +36,24 @@ func TestClient(t *testing.T) {
 	assert.NotNil(t, client)
 }
 
+func TestClient_SimulatedTradingHeader(t *testing.T) {
+	client := NewClient()
+	client.Auth("key", "secret", "passphrase")
+
+	request, err := client.NewAuthenticatedRequest(
+		context.Background(), "GET", "/api/v5/account/positions", nil, nil,
+	)
+	assert.NoError(t, err)
+	assert.Empty(t, request.Header.Get("x-simulated-trading"))
+
+	client.SetSimulatedTrading(true)
+	request, err = client.NewAuthenticatedRequest(
+		context.Background(), "GET", "/api/v5/account/positions", nil, nil,
+	)
+	assert.NoError(t, err)
+	assert.Equal(t, "1", request.Header.Get("x-simulated-trading"))
+}
+
 /*
 func TestQueryCandlesticks(t *testing.T) {
 	client := NewClient()
