@@ -74,6 +74,7 @@ type RestClient struct {
 	requestgen.BaseAPIClient
 
 	Key, Secret, Passphrase string
+	simulatedTrading        bool
 }
 
 var parsedBaseURL *url.URL
@@ -103,6 +104,10 @@ func (c *RestClient) Auth(key, secret, passphrase string) {
 	// pragma: allowlist nextline secret
 	c.Secret = secret
 	c.Passphrase = passphrase
+}
+
+func (c *RestClient) SetSimulatedTrading(enabled bool) {
+	c.simulatedTrading = enabled
 }
 
 // NewAuthenticatedRequest creates new http request for authenticated routes.
@@ -166,6 +171,9 @@ func (c *RestClient) NewAuthenticatedRequest(ctx context.Context, method, refURL
 	req.Header.Add("OK-ACCESS-SIGN", signature)
 	req.Header.Add("OK-ACCESS-TIMESTAMP", timestamp)
 	req.Header.Add("OK-ACCESS-PASSPHRASE", c.Passphrase)
+	if c.simulatedTrading {
+		req.Header.Add("x-simulated-trading", "1")
+	}
 	return req, nil
 }
 

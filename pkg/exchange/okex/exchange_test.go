@@ -1,6 +1,7 @@
 package okex
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -31,6 +32,17 @@ func Test_clientOrderIdRegex(t *testing.T) {
 	t.Run("invalid char: `-`", func(t *testing.T) {
 		assert.False(t, clientOrderIdRegex.MatchString(uuid.NewString()))
 	})
+}
+
+func TestNew_SimulatedTradingEnvironment(t *testing.T) {
+	t.Setenv("OKEX_SIMULATED_TRADING", "true")
+	exchange := New("key", "secret", "passphrase")
+
+	request, err := exchange.client.NewAuthenticatedRequest(
+		context.Background(), "GET", "/api/v5/account/positions", nil, nil,
+	)
+	require.NoError(t, err)
+	assert.Equal(t, "1", request.Header.Get("x-simulated-trading"))
 }
 
 func TestNewTakeProfitAndStopLossOrderRequest(t *testing.T) {

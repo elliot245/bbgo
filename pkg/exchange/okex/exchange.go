@@ -16,6 +16,7 @@ import (
 	"github.com/c9s/bbgo/pkg/exchange/okex/okexapi"
 	"github.com/c9s/bbgo/pkg/fixedpoint"
 	"github.com/c9s/bbgo/pkg/types"
+	"github.com/c9s/bbgo/pkg/util"
 )
 
 var (
@@ -78,6 +79,9 @@ type Exchange struct {
 
 func New(key, secret, passphrase string) *Exchange {
 	client := okexapi.NewClient()
+	if simulatedTrading, ok := util.GetEnvVarBool("OKEX_SIMULATED_TRADING"); ok {
+		client.SetSimulatedTrading(simulatedTrading)
+	}
 
 	if len(key) > 0 && len(secret) > 0 {
 		client.Auth(key, secret, passphrase)
